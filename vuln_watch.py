@@ -260,7 +260,7 @@ JAVA_PRODUCTS = ("keycloak", "jenkins", "jira", "confluence", "artifactory", "ka
 JAVA_HINT = re.compile(r"(?:openjdk|temurin|corretto|zulu|semeru|liberica|jdk|jre|java)[-_]?(\d{1,2}(?:\.\d+){0,3})(?!\d)", re.I)
 TAG_VERSION = re.compile(r"(?:jdk-|jre-)?v?(\d+(?:\.\d+){0,3})")
 NODE_IMAGES = {"node", "nodejs"}
-NODE_HINT = re.compile(r"(?:^|[/_-])node(?:js)?-?(\d{2})(?!\d)", re.I)   # ubi9/nodejs-22, distroless/nodejs22-debian12
+NODE_HINT = re.compile(r"(?:^|[/_-])node(?:js)?-?(\d{1,2})(?!\d)", re.I)   # ubi9/nodejs-22, distroless/nodejs22-debian12
 
 
 def _floating(tag: str) -> str:
