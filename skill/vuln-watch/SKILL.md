@@ -6,7 +6,7 @@ description: Vérifie à la demande si un projet ou tout un groupe GitLab est to
 # vuln-watch : scan de CVE à la demande
 
 vuln-watch est un script Python (bibliothèque standard, Python 3.11+) qui compare les versions
-de Java et de nginx (et de bibliothèques npm ou Maven) trouvées dans les dépôts à une watchlist de
+de Java, de nginx et de Node.js (et de bibliothèques npm ou Maven) trouvées dans les dépôts à une watchlist de
 failles suivies. Il rend un verdict par asset : VULNÉRABLE, À VÉRIFIER ou OK, avec l’emplacement
 exact et la version cible.
 
@@ -29,7 +29,7 @@ exact et la version cible.
    À VÉRIFIER et OK en exécution, puis la liste des VULNÉRABLE (projet, emplacement, version,
    version cible).
 5. Pour chaque À VÉRIFIER, dire pourquoi (tag flottant, produit tiers, paquet de distribution,
-   version partielle) et comment lever le doute (job probe, `java -version`, `nginx -v`, avis éditeur).
+   version partielle) et comment lever le doute (job probe, `java -version`, `nginx -v`, `node --version`, avis éditeur).
 6. Proposer d’importer `vuln-watch-recensement.csv` dans l’onglet Recensement du fichier de suivi
    (coller à partir de la colonne B).
 

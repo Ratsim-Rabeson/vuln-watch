@@ -1,7 +1,7 @@
 # vuln-watch — scan de CVE à la demande
 
 - **Watchlist** : les failles suivies et leurs plages de versions (`watchlist.toml`) ;
-  Java4Shell et NGINX2Root y sont déjà.
+  Java4Shell, NGINX2Root et Brotli (CVE-2026-111497) y sont déjà.
 - **Scan d’un projet** : dans un job GitLab CI ou sur un poste, verdict et rapports.
 - **Scan d’un groupe GitLab** : tous les projets d’un coup, par l’API, pour pré-remplir
   le recensement.
@@ -16,7 +16,7 @@ Python 3.11 ou plus récent, bibliothèque standard uniquement : aucune dépenda
 python3 vuln_watch.py rules                          # failles suivies
 python3 vuln_watch.py scan chemin/du/projet          # un dépôt
 python3 vuln_watch.py scan . --cve CVE-2026-123007   # une seule faille
-python3 -m unittest discover -s tests -v             # tests (27)
+python3 -m unittest discover -s tests -v             # tests (33)
 ```
 
 Code retour : `0` rien de bloquant, `1` faille trouvée (selon `--fail-on`),
@@ -42,8 +42,8 @@ version relevée), **build** (étape intermédiaire d’un Dockerfile multi-stag
 | `*.yml`, `*.yaml` | `image:` (Kubernetes, Compose, GitLab CI), `repository:` + `tag:` (Helm) |
 | `*.conf`, `*.conf.template` | `listen … http2` et `http2 on;` (exposition NGINX2Root) |
 | `package-lock.json` | versions npm, pour les règles `npm:paquet` |
-| `*.cdx.json`, `bom.json`, `sbom*.json` | SBOM CycloneDX : runtime Java, nginx, paquets npm et Maven |
-| `--probe fichier` | sortie de `java -version`, du fichier `release` et de `nginx -v` relevée dans l’image |
+| `*.cdx.json`, `bom.json`, `sbom*.json` | SBOM CycloneDX : runtimes Java, nginx et Node.js, paquets npm et Maven |
+| `--probe fichier` | sortie de `java -version`, du fichier `release`, de `nginx -v` et de `node --version` relevée dans l’image |
 
 Les dossiers `node_modules`, `target`, `build`, `dist`, `.git` et les jeux de test (`fixtures`, `testdata`) sont ignorés. Rien n’est
 exécuté ni modifié dans les dépôts analysés.
@@ -64,7 +64,7 @@ variables:
 
 Deux jobs s’ajoutent au stage `test` :
 
-1. `vuln-watch-probe` démarre l’image construite et relève `java -version` et `nginx -v` :
+1. `vuln-watch-probe` démarre l’image construite et relève `java -version`, `nginx -v` et `node --version` :
    c’est la version réelle, la preuve la plus forte ;
 2. `vuln-watch` analyse le dépôt, lit le relevé et publie `vuln-watch-report/` en artefact.
 
@@ -132,6 +132,10 @@ CVE, lancer le scan, résumer les rapports. Pour Claude Code, copier le dossier 
 - **Java4Shell** : l’exploitation suppose un processeur x86-64 avec AVX-512 VBMI ; vuln-watch ne
   connaît pas les processeurs de production (à demander à CAGIP). Sur un serveur, la version
   réellement chargée se lit avec `jcmd <PID> VM.version`.
+- **Brotli (CVE-2026-111497)** : côté Java, brotli4j n’est vu que dans une SBOM (les `pom.xml` et
+  `build.gradle` ne sont pas lus). Côté Node.js, seule la version du runtime fait foi
+  (`process.versions.brotli` affiche encore 1.2.0 une fois corrigé) ; un Node.js de distribution
+  peut utiliser la libbrotli du système (Debian notamment) : verdict À VÉRIFIER, vérifier aussi ce paquet.
 - vuln-watch complète le Command Center sans le remplacer : il répond vite, sur les failles de
   la watchlist, et produit une preuve par projet.
 

@@ -21,7 +21,7 @@ variables:
   VULN_WATCH_PYTHON_IMAGE: "python:3.12"      # remplacer par le miroir interne ; image avec git, Python 3.11+
   VULN_WATCH_FAIL_ON: "never"                 # never | vulnerable | unknown
 
-# 1. Relève les versions réelles dans l'image construite (java -version, nginx -v).
+# 1. Relève les versions réelles dans l'image construite (java -version, nginx -v, node --version).
 vuln-watch-probe:
   stage: test
   image:
@@ -39,6 +39,7 @@ vuln-watch-probe:
         echo "## java -version"; java -version 2>&1 || true
         echo "## release"; cat "${JAVA_HOME:-/opt/java/openjdk}/release" 2>/dev/null || true
         echo "## nginx -v"; nginx -v 2>&1 || true
+        echo "## node --version"; node --version 2>&1 || true
         echo "## env"; env | grep -E '^(JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|JAVA_OPTS)=' || true
       } > vuln-watch-probe.txt
     - cat vuln-watch-probe.txt
