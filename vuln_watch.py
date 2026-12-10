@@ -38,7 +38,7 @@ __version__ = "0.1.0"
 
 VULNERABLE, UNKNOWN, OK = "VULNERABLE", "UNKNOWN", "OK"
 VERDICT_FR = {VULNERABLE: "VULNÉRABLE", UNKNOWN: "À VÉRIFIER", OK: "OK"}
-COMPONENT_FR = {"java": "Java runtime", "nginx": "nginx"}
+COMPONENT_FR = {"java": "Java runtime", "nginx": "nginx", "node": "Node.js runtime"}
 FAIL_ON = ("vulnerable", "unknown", "never")
 SKIP_DIRS = {".git", "node_modules", "target", "build", "dist", ".venv", "venv", "vendor", ".gradle",
              ".idea", ".angular", "coverage", "__pycache__", "fixtures", "testdata", "__fixtures__"}
@@ -232,7 +232,7 @@ def select_rules(rules: list[Rule], queries: Iterable[str]) -> list[Rule]:
 # ----------------------------------------------------------------------------- détection
 @dataclasses.dataclass
 class Observation:
-    component: str               # « java », « nginx », « npm:nom », « maven:groupe:artefact »
+    component: str               # « java », « nginx », « node », « npm:nom », « maven:groupe:artefact »
     version: str | None
     source: str                  # dockerfile | manifest | ci | probe | sbom | npm-lock
     location: str
@@ -259,6 +259,8 @@ JAVA_PRODUCTS = ("keycloak", "jenkins", "jira", "confluence", "artifactory", "ka
                  "tomcat", "wildfly", "jboss", "pingfederate", "gerrit", "spinnaker")
 JAVA_HINT = re.compile(r"(?:openjdk|temurin|corretto|zulu|semeru|liberica|jdk|jre|java)[-_]?(\d{1,2}(?:\.\d+){0,3})(?!\d)", re.I)
 TAG_VERSION = re.compile(r"(?:jdk-|jre-)?v?(\d+(?:\.\d+){0,3})")
+NODE_IMAGES = {"node", "nodejs"}
+NODE_HINT = re.compile(r"(?:^|[/_-])node(?:js)?-?(\d{2})(?!\d)", re.I)   # ubi9/nodejs-22, distroless/nodejs22-debian12
 
 
 def _floating(tag: str) -> str:
@@ -294,6 +296,14 @@ def classify_image(ref: str) -> list[tuple[str, str | None, list[str]]]:
             if version and len(version.split(".")) < 3:
                 notes.append(f"seule la version majeure ({version}) se lit dans le nom de l’image")
             found.append(("java", version, notes))
+    if last in NODE_IMAGES:
+        m = TAG_VERSION.match(tag)
+        found.append(("node", m.group(1) if m else None, [] if m else [_floating(tag)]))
+    else:
+        hint = NODE_HINT.search(low)
+        if hint:
+            found.append(("node", hint.group(1),
+                          [f"seule la version majeure ({hint.group(1)}) se lit dans le nom de l’image"]))
     return found
 
 
@@ -437,6 +447,7 @@ def npm_lock_packages(text: str) -> set[tuple[str, str]]:
 JAVA_PKG = re.compile(r"^(java|jdk|jre|openjdk\d*(-jre|-jdk)?(-headless)?(-base)?|java-\d+-openjdk[\w.-]*"
                       r"|openjdk-\d+-(jre|jdk)(-headless)?|temurin-\d+-(jre|jdk))$", re.I)
 NGINX_PKG = re.compile(r"^nginx(-core|-full|-light|-extras|-mainline)?$", re.I)
+NODE_PKG = re.compile(r"^(node|nodejs)(\d+)?(-current)?$", re.I)   # binaire node (Syft), paquets nodejs, nodejs22…
 
 
 def _purl_component(purl: str) -> str | None:
@@ -469,6 +480,8 @@ def sbom_observations(location: str, text: str, wanted: set[str]) -> list[Observ
             kind = "java"
         elif NGINX_PKG.match(name):
             kind = "nginx"
+        elif NODE_PKG.match(name) and not purl.startswith("pkg:npm/"):
+            kind = "node"
         else:
             kind = _purl_component(purl)
             if kind not in wanted:
@@ -483,6 +496,7 @@ _JAVA_OUT = re.compile(r'(?:openjdk|java) version "([^"]+)"', re.I)
 _JAVA_RELEASE = re.compile(r'^JAVA_VERSION="([^"]+)"', re.M)
 _IMPLEMENTOR = re.compile(r'^IMPLEMENTOR="([^"]+)"', re.M)
 _NGINX_OUT = re.compile(r"nginx version: (?:nginx|openresty)/([\d.]+)", re.I)
+_NODE_OUT = re.compile(r"^## node --version[ \t]*\r?\n[ \t]*v(\d+(?:\.\d+){2})", re.M)
 
 
 def probe_observations(name: str, text: str) -> list[Observation]:
@@ -500,6 +514,9 @@ def probe_observations(name: str, text: str) -> list[Observation]:
         n = _NGINX_OUT.search(body)
         if n:
             out.append(Observation("nginx", n.group(1), "probe", name, image, "runtime", []))
+        nd = _NODE_OUT.search(body)
+        if nd:
+            out.append(Observation("node", nd.group(1), "probe", name, image, "runtime", []))
     return out
 
 
@@ -777,7 +794,7 @@ def render_markdown(findings: list[Finding], stats: list[dict], rules: list[Rule
     other = [f for f in findings if f.obs.context != "runtime"]
     out = [f"# vuln-watch — rapport du {when}", "",
            f"**Périmètre :** {meta['scope']} · **projets analysés :** {len(stats)} · **failles suivies :** "
-           + ", ".join(r.label for r in rules)]
+           + ", ".join(dict.fromkeys(r.label for r in rules))]
     if meta.get("ci_job_url"):
         out.append(f"**Job :** {meta['ci_job_url']}")
     out += ["", "| Verdict | En exécution | Build et CI |", "|---|---:|---:|"]
@@ -809,8 +826,10 @@ def render_markdown(findings: list[Finding], stats: list[dict], rules: list[Rule
     if errors:
         out += ["", f"## Projets en erreur ({len(errors)})", ""] + [f"- {s['project']} : {s['error']}" for s in errors]
     out += ["", "## Que faire", ""]
+    shared = {r.label for r in rules if sum(x.label == r.label for x in rules) > 1}
     for r in rules:
-        out.append(f"- **{r.label}** — {r.fix}" + (f" En attendant : {r.mitigation}" if r.mitigation else ""))
+        name = f"{r.label} · {COMPONENT_FR.get(r.component, r.component)}" if r.label in shared else r.label
+        out.append(f"- **{name}** — {r.fix}" + (f" En attendant : {r.mitigation}" if r.mitigation else ""))
         if r.sources:
             out.append(f"  Sources : {' ; '.join(r.sources)}" + (f" (vérifié le {r.checked_on})" if r.checked_on else ""))
     out += ["", "> Un asset n’est éradiqué qu’avec une preuve : version relevée sur l’image déployée ou job vuln-watch "
@@ -910,7 +929,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan = sub.add_parser("scan", parents=[common], help="analyser un dépôt local")
     scan.add_argument("path", nargs="?", default=".", help="dossier du dépôt (défaut : .)")
     scan.add_argument("--probe", action="append", default=[], metavar="FICHIER",
-                      help="sortie du job probe (java -version, nginx -v), répétable")
+                      help="sortie du job probe (java -version, nginx -v, node --version), répétable")
     scan.add_argument("--sbom", action="append", default=[], metavar="FICHIER", help="SBOM CycloneDX JSON, répétable")
     scan.add_argument("--project", default=os.environ.get("CI_PROJECT_PATH"), help="nom du projet dans les rapports")
     scan.add_argument("--fail-on", default=os.environ.get("VULN_WATCH_FAIL_ON", "vulnerable"),

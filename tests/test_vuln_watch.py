@@ -65,7 +65,26 @@ class VersionTests(unittest.TestCase):
             with self.subTest(version=version):
                 self.assertEqual(vw.evaluate(version, r, "nginx")[0], expected)
 
+    def test_brotli_node_ranges(self):
+        r = rule("BROTLI-NODE")
+        cases = {"22.23.3": V, "22.23.4": OK, "22.11": V, "22": U, "20.18.1": V, "21.7.3": V, "23.11.0": V,
+                 "24.22.0": V, "24.22.1": OK, "24": U, "25.2.1": V, "26.12.0": V, "26.12.1": OK, "26.13.0": OK}
+        for version, expected in cases.items():
+            with self.subTest(version=version):
+                self.assertEqual(vw.evaluate(version, r, "node")[0], expected)
+        self.assertTrue(any("fin de vie" in n for n in vw.evaluate("23.11.0", r, "node")[1]))
+
+    def test_brotli_java_ranges(self):
+        r = rule("BROTLI-JAVA")
+        cases = {"1.16.0": V, "1.23.0": V, "1.24.0": OK, "1.24.1": OK}
+        for version, expected in cases.items():
+            with self.subTest(version=version):
+                self.assertEqual(vw.evaluate(version, r, r.component)[0], expected)
+
     def test_targets(self):
+        self.assertEqual(rule("BROTLI-NODE").target_for("22.11.0"), "22.23.4")
+        self.assertEqual(rule("BROTLI-NODE").target_for("23.11.0"), "24.22.1 ou 26.12.1")
+        self.assertEqual(rule("BROTLI-JAVA").target_for("1.23.0"), "1.24.0")
         self.assertEqual(rule("JAVA4SHELL").target_for("21.0.5"), "21.0.13.1")
         self.assertEqual(rule("JAVA4SHELL").target_for("17.0.10"), "17.0.21.1")
         self.assertEqual(rule("NGINX2ROOT").target_for("1.31.4"), "1.31.9")
@@ -93,7 +112,12 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(vw.classify_image("maven:3.9.9-eclipse-temurin-21")[0][:2], ("java", "21"))
         self.assertEqual(vw.classify_image("gcr.io/distroless/java21-debian12")[0][:2], ("java", "21"))
         self.assertIsNone(vw.classify_image("nginx:stable-alpine")[0][1])
-        self.assertEqual(vw.classify_image("node:22-alpine"), [])
+        self.assertEqual(vw.classify_image("node:22.23.3-alpine"), [("node", "22.23.3", [])])
+        self.assertEqual(vw.classify_image("node:22-alpine")[0][:2], ("node", "22"))
+        self.assertIsNone(vw.classify_image("node:lts-alpine")[0][1])
+        self.assertEqual(vw.classify_image("registry.access.redhat.com/ubi9/nodejs-22")[0][:2], ("node", "22"))
+        self.assertEqual(vw.classify_image("gcr.io/distroless/nodejs22-debian12")[0][:2], ("node", "22"))
+        self.assertEqual(vw.classify_image("prom/node-exporter:v1.8.2"), [])
         self.assertEqual(vw.classify_image("registry.example/bpi/back-java:2026.11.0"), [])
         self.assertEqual(vw.classify_image("quay.io/keycloak/keycloak:26.0")[0][:2], ("java", None))
         self.assertEqual(vw.classify_image("registry.k8s.io/ingress-nginx/controller:v1.12.1")[0][:2], ("nginx", None))
@@ -117,6 +141,26 @@ class ParsingTests(unittest.TestCase):
                           ("nginx", "1.27.3", "registry.example/vps/front:2026.11.2")])
         self.assertIn("distribution : Eclipse Adoptium", obs[0].notes)
 
+    def test_probe_node(self):
+        text = ("# image: registry.example/vps/bff:2026.12.0\n## java -version\nsh: java: not found\n"
+                "## nginx -v\nsh: nginx: not found\n## node --version\nv22.23.3\n"
+                "# image: registry.example/vps/batch:1.0\n## node --version\nsh: node: not found\n")
+        obs = vw.probe_observations("probe.txt", text)
+        self.assertEqual([(o.component, o.version, o.image) for o in obs],
+                         [("node", "22.23.3", "registry.example/vps/bff:2026.12.0")])
+
+    def test_sbom_node_and_brotli4j(self):
+        sbom = json.dumps({"bomFormat": "CycloneDX", "components": [
+            {"name": "nodejs", "version": "22.23.3-r0", "purl": "pkg:apk/alpine/nodejs@22.23.3-r0"},
+            {"name": "node", "version": "24.22.0", "purl": "pkg:generic/node@24.22.0"},
+            {"name": "node", "version": "0.0.1", "purl": "pkg:npm/node@0.0.1"},
+            {"name": "brotli4j", "version": "1.23.0", "purl": "pkg:maven/com.aayushatharva.brotli4j/brotli4j@1.23.0"},
+        ]})
+        obs = vw.sbom_observations("sbom.cdx.json", sbom, {"maven:com.aayushatharva.brotli4j:brotli4j"})
+        self.assertEqual(sorted((o.component, o.version, o.distro_package) for o in obs),
+                         [("maven:com.aayushatharva.brotli4j:brotli4j", "1.23.0", False),
+                          ("node", "22.23.3-r0", True), ("node", "24.22.0", False)])
+
     def test_sbom(self):
         obs = vw.sbom_observations("image.cdx.json", (FIX / "sbom" / "image.cdx.json").read_text(), {"npm:demo-lib"})
         self.assertEqual(sorted((o.component, o.version, o.distro_package) for o in obs),
@@ -135,6 +179,28 @@ class ScanTests(unittest.TestCase):
         self.assertTrue(any(n.startswith("HTTP/2 activé") for n in runtime[0].notes))
         self.assertFalse(any("node_modules" in f.obs.location for f in findings))
         self.assertTrue(vw.should_fail(findings, "vulnerable"))
+
+    def test_front_angular_node_build_stage(self):
+        findings, _ = self.scan("front-angular")
+        node = [f for f in findings if f.rule.id == "BROTLI-NODE"]
+        self.assertEqual([(f.obs.context, f.obs.version, f.verdict) for f in node], [("build", "22.11", V)])
+        self.assertIn("étape de build multi-stage, absente de l’image finale", node[0].notes)
+
+    def test_brotli_node_and_java(self):
+        sbom = {"bomFormat": "CycloneDX", "components": [
+            {"name": "brotli4j", "version": "1.23.0", "purl": "pkg:maven/com.aayushatharva.brotli4j/brotli4j@1.23.0"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "Dockerfile").write_text("FROM node:24.22.0-alpine\n", encoding="utf-8")
+            (Path(tmp) / "sbom.cdx.json").write_text(json.dumps(sbom), encoding="utf-8")
+            selected = vw.select_rules(rules(), ["Brotli"])
+            findings, st = vw.scan_source(vw.LocalSource(Path(tmp)), selected, "bff")
+        self.assertEqual([r.id for r in selected], ["BROTLI-NODE", "BROTLI-JAVA"])
+        got = sorted((f.rule.id, f.obs.version, f.verdict, f.rule.target_for(f.obs.version)) for f in findings)
+        self.assertEqual(got, [("BROTLI-JAVA", "1.23.0", V, "1.24.0"), ("BROTLI-NODE", "24.22.0", V, "24.22.1")])
+        self.assertTrue(vw.should_fail(findings, "vulnerable"))
+        md = vw.render_markdown(findings, [st], selected, {"generated_at": "2026-12-10T20:00:00+01:00", "scope": "bff"})
+        self.assertIn("**failles suivies :** Brotli (CVE-2026-111497)\n", md)
+        self.assertIn("- **Brotli (CVE-2026-111497) · Node.js runtime** —", md)
 
     def test_back_java(self):
         findings, _ = self.scan("back-java")
@@ -181,6 +247,7 @@ class ScanTests(unittest.TestCase):
             vw.select_rules(rules(), ["CVE-1999-0001"])
         self.assertEqual([r.id for r in vw.select_rules(rules(), ["cve-2026-123007"])], ["NGINX2ROOT"])
         self.assertEqual([r.id for r in vw.select_rules(rules(), ["java4shell", "JAVA4SHELL"])], ["JAVA4SHELL"])
+        self.assertEqual([r.id for r in vw.select_rules(rules(), ["CVE-2026-111497"])], ["BROTLI-NODE", "BROTLI-JAVA"])
 
 
 def run_cli(*argv):
@@ -218,6 +285,8 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("JAVA4SHELL", out)
         self.assertIn("NGINX2ROOT", out)
+        self.assertIn("BROTLI-NODE", out)
+        self.assertIn("BROTLI-JAVA", out)
 
     def test_missing_probe_is_a_warning(self):
         with tempfile.TemporaryDirectory() as tmp:
